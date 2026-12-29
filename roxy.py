@@ -179,7 +179,7 @@ def create_public_connection(address, *args, **kwargs):
     # A connection of this host to its own public address does not pass the
     # firewall, so only allow the ports anyone else can reach, too
     if not allow_private_hosts and port not in PUBLIC_PORTS and any(map(is_own, addresses)):
-        raise ForbiddenUrl(403, 'Requests to this port of the proxy’s own host are not allowed')
+        raise ForbiddenUrl(403, 'Requests to this port of the proxy host are not allowed')
 
     error = None
 
