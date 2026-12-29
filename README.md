@@ -212,7 +212,7 @@ evaluate([{"url": "http://other.server", "hits": 3, "metadata": {}}, {"url": "ht
 
 ### Retention
 
-Entries not seen in 90 days are pruned automatically – permanently deleted from disk – the next time the group is requested; there’s no separate cleanup step to run. This is what actually keeps Entrecote’s per-group JSON files bounded in size, since `add()` on its own never removes anything.
+Entries not seen in 90 days are pruned automatically – permanently deleted from disk – the next time the group is requested; there’s no separate cleanup step to run. This is what actually keeps Entrecote’s per-group JSON files bounded in size, together with these limits: a URL may have up to 2048 and its metadata up to 6000 characters, and there may be up to 50 groups. Anything beyond is refused with status `400`. A group holds up to 50,000 entries and 32 MiB; anything added beyond drops the entries seen the longest time ago. Requesting a group which does not exist returns an empty list without creating it.
 
 For a full, immediate wipe of a group instead of waiting on that 90-day window, there’s still a task URL, allowed only from localhost (e.g. from a cronjob):
 

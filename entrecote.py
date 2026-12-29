@@ -35,10 +35,30 @@ DAY = 24 * 60 * 60
 # simply isn’t retained past it
 KEEP_DAYS = 90
 
+# Anyone can add entries, and every hit rewrites the whole file of its group,
+# so all of this needs a limit
+MAX_KEY_LENGTH = 2048
+MAX_METADATA_LENGTH = 6000
+MAX_ENTRIES = 50000
+MAX_GROUPS = 50
+MAX_GROUP_SIZE = 32 * 1024 * 1024
+
+DB_DIRECTORY = Path('.entrecote')
+
 
 def add(group, key, metadata=None):
-    db = get_db(group)
     key = str(key)
+
+    if len(key) > MAX_KEY_LENGTH:
+        raise ValueError('Key too long')
+
+    if isinstance(metadata, str) and len(metadata) > MAX_METADATA_LENGTH:
+        raise ValueError('Metadata too long')
+
+    if not exists(group) and len(list(DB_DIRECTORY.glob('*.json'))) >= MAX_GROUPS:
+        raise ValueError('Too many groups')
+
+    db = get_db(group)
 
     # db.get()/db.set() each lock, read or write, and unlock on their own –
     # calling them separately leaves a window between them where a
@@ -50,6 +70,10 @@ def add(group, key, metadata=None):
         with open(db.db_file_path, 'r') as db_file:
             database = json.loads(db_file.read())
 
+        # Make room by dropping the entry which was seen the longest time ago
+        if key not in database and len(database) >= MAX_ENTRIES:
+            del database[min(database, key=lambda k: database[k].get('last_seen', 0))]
+
         entry = database.get(key) or { 'count': 0 }
 
         if metadata:
@@ -59,8 +83,22 @@ def add(group, key, metadata=None):
         entry['last_seen'] = time.time()
         database[key] = entry
 
+        data = json.dumps(database)
+
+        if len(data) > MAX_GROUP_SIZE:
+            excess = len(data) - MAX_GROUP_SIZE
+
+            for old_key in sorted(database, key=lambda k: database[k].get('last_seen', 0)):
+                # A member takes as much space as an object containing only it
+                excess -= len(json.dumps({ old_key: database.pop(old_key) }))
+
+                if excess <= 0:
+                    break
+
+            data = json.dumps(database)
+
         with open(db.db_file_path, 'w') as db_file:
-            db_file.write(json.dumps(database))
+            db_file.write(data)
 
     return entry
 
@@ -71,6 +109,10 @@ def get(group):
 
 
 def get_recent(group, show_days=7, keep_days=KEEP_DAYS):
+    # Reading must not create the group, or it would count against the limit
+    if not exists(group):
+        return []
+
     db = get_db(group)
     now = time.time()
 
@@ -132,16 +174,19 @@ def is_valid_group(group):
     return isinstance(group, str) and GROUP_PATTERN.fullmatch(group) is not None
 
 
+def exists(group):
+    # Look for the file among the existing ones instead of building its path
+    return group + '.json' in (path.name for path in DB_DIRECTORY.glob('*.json'))
+
+
 def get_db(group):
     if not is_valid_group(group):
         raise ValueError('Invalid group name')
 
-    db_path = Path('.entrecote')
+    if not DB_DIRECTORY.is_dir():
+        DB_DIRECTORY.mkdir()
 
-    if not db_path.is_dir():
-        db_path.mkdir()
-
-    return PupDB(Path(db_path, group + '.json').as_posix())
+    return PupDB(Path(DB_DIRECTORY, group + '.json').as_posix())
 
 
 if __name__ == '__main__':
@@ -191,3 +236,38 @@ if __name__ == '__main__':
     assert count == hits, f'Expected {hits}, got {count} instead – add() lost concurrent hits'
 
     truncate('race')
+
+    print('\nChecking the limits:')
+    truncate('limits')
+    MAX_ENTRIES = 2
+
+    for key in ('first', 'second', 'third'):
+        add('limits', key)
+
+    assert [key for key, _ in get('limits')] == ['second', 'third'], 'Expected the oldest entry to be gone'
+
+    MAX_ENTRIES = 50000
+    # The length of the timestamps varies, so allow for a few bytes more
+    MAX_GROUP_SIZE = Path(DB_DIRECTORY, 'limits.json').stat().st_size + 20
+    add('limits', 'fourth')
+
+    assert [key for key, _ in get('limits')] == ['third', 'fourth'], 'Expected the oldest entry to be gone'
+    assert Path(DB_DIRECTORY, 'limits.json').stat().st_size <= MAX_GROUP_SIZE, 'Expected the group to fit'
+
+    MAX_GROUPS = 0
+
+    for args in (
+        ('limits-unknown', 'key'),
+        ('limits', 'k' * (MAX_KEY_LENGTH + 1)),
+        ('limits', 'key', ' ' * (MAX_METADATA_LENGTH + 1))
+    ):
+        try:
+            add(*args)
+        except ValueError as error:
+            print(error)
+        else:
+            raise AssertionError('Expected the entry to be refused')
+
+    add('limits', 'third')
+    assert get_recent('limits-unknown') == [] and not exists('limits-unknown'), 'Reading must not create a group'
+    truncate('limits')
