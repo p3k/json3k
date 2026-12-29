@@ -90,6 +90,12 @@ for bad_group in '../unit-tests' '/tmp/unit-tests' 'unit.tests'; do
   )" = 400 || exit 1
 done
 
+# Entries are limited in size
+test "$(
+  $curl --output /dev/null --write-out '%{http_code}' \
+    --data-urlencode "group=$group" --data-urlencode "url=$(printf '%2049s' x)" "$base_url/ferris"
+)" = 400 || exit 1
+
 # The days query param overrides how far back referrers are shown
 
 response=$($curl --get --data-urlencode 'days=1' "$base_url/ferris?group=$group")
