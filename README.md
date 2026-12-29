@@ -63,7 +63,7 @@ Content-Type: application/json
 
 In the HTTP headers sent by Roxy (not to be confused with those in the JSON payload) the additional `X-Roxy-*` headers mentioned above are included, too. Of the headers of the proxied response only `ETag` and `Last-Modified` are passed on in addition, since the others – `Set-Cookie` above all – would take effect on the origin of Roxy; the JSON payload still lists all of them. In the same spirit, the cookies sent by a client to Roxy are not forwarded to the requested server.
 
-Finally, in case of an error `X-Roxy-Error` contains a more or less descriptive error message, depending on the cause (HTTP status code, application issue etc.)
+Finally, in case of an error `X-Roxy-Error` contains a more or less descriptive error message, depending on the cause (HTTP status code, forbidden URL etc.); it never contains internal details of a failure
 
 ```shell
 curl -G --data-urlencode 'url=https://unknown.domain' \
@@ -75,14 +75,14 @@ curl -G --data-urlencode 'url=https://unknown.domain' \
   "content": "",
   "headers": {
     "X-Roxy-Status": 500,
-    "X-Roxy-Error": "<urlopen error [Errno -2] Name or service not known>"
+    "X-Roxy-Error": "Request failed"
   }
 }
 ```
 
 ### Restrictions
 
-Roxy only fetches `http` and `https` URLs; any other scheme (e.g. `file` or `ftp`) is refused with status `400`. Requests to addresses that are not publicly routable – loopback addresses like `localhost`, private networks, link-local addresses like `169.254.169.254` and so on – are refused with status `403`. On its own host, even when addressed by its public IP, Roxy only connects to ports `80` and `443`; any other is refused with status `403`, since such a connection would bypass the firewall. All these checks apply to every redirect, too. A `callback` parameter which is not a plain (dotted) function name is refused with status `400`, by Ferris as well.
+Roxy only fetches `http` and `https` URLs; any other scheme (e.g. `file` or `ftp`) is refused with status `400`. Requests to addresses that are not publicly routable – loopback addresses like `localhost`, private networks, link-local addresses like `169.254.169.254` and so on – are refused with status `403`. On its own host, even when addressed by its public IP, Roxy only connects to ports `80` and `443`; any other is refused with status `403`, since such a connection would bypass the firewall. All these checks apply to every redirect, too. A request taking longer than 30 seconds is cut off with status `504`. Proxies configured in the environment are not used. A `callback` parameter which is not a plain (dotted) function name is refused with status `400`, by Ferris as well.
 
 ```shell
 curl -G --data-urlencode 'url=http://localhost:8000/' 'http://localhost:8000/roxy'
