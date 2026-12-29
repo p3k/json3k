@@ -16,8 +16,8 @@
 # limitations under the License.
 
 import json
+import logging
 import re
-import traceback
 import zlib
 
 from codecs import lookup
@@ -363,9 +363,10 @@ def get_url(url, request_headers):
         status = headers['X-Roxy-Status'] = error.status
         message = headers['X-Roxy-Error'] = str(error)
 
-    except:
-        #traceback.print_exc()
-        # The exception could reveal internal details, so do not pass it on
+    except Exception as error:
+        # The exception could reveal internal details, so do not pass it on,
+        # only log it – escaped and cut off since it can quote the other server
+        logging.warning('Request for %.500r failed: %.500r', url, error)
         status = headers['X-Roxy-Status'] = 504 if deadline.expired else 500
         message = headers['X-Roxy-Error'] = \
             'Request took too long' if deadline.expired else 'Request failed'
