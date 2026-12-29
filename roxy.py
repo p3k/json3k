@@ -347,7 +347,7 @@ def get_url(url, request_headers):
                 raise ForbiddenUrl(502, 'Response too large to proxy')
 
             # Some servers send deflate although it was not asked for
-            if response.headers.get('Content-Encoding') in ('gzip', 'deflate'):
+            if response.headers.get('Content-Encoding', '').lower() in ('gzip', 'deflate'):
                 # Adding 32 detects whether there is a gzip or a zlib header
                 decompressor = zlib.decompressobj(32 + zlib.MAX_WBITS)
                 content = decompressor.decompress(raw_content, MAX_CONTENT_LENGTH)
