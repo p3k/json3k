@@ -415,7 +415,7 @@ def roxy(request, make_response):
         'status': 200
     }
 
-    headers = { 'Accept-Encoding': 'gzip, deflate' }
+    headers = { 'Accept-Encoding': 'gzip' }
 
     def set_header(header_name, value):
         if value:
