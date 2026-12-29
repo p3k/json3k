@@ -26,7 +26,7 @@ from gzip import compress
 from http import HTTPStatus
 from http.client import HTTPConnection, HTTPSConnection
 from io import StringIO
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 from socket import (
     AF_INET,
     AF_INET6,
@@ -89,7 +89,10 @@ MAX_CONTENT_LENGTH = 10 * 1024 * 1024
 MAX_FETCH_TIME = 30
 
 
-# The only ports of its own host Roxy connects to
+# A connection of this host to its own public address passes neither the
+# firewall nor restrictions on local clients, so Roxy refuses it – except for
+# these feed hosts, and only on the ports anyone else can reach, too
+OWN_FEED_HOSTS = ('blog.p3k.org',)
 PUBLIC_PORTS = (80, 443)
 
 
@@ -152,6 +155,15 @@ def check_scheme(request):
         raise ForbiddenUrl(400, 'Only http and https URLs are supported')
 
 
+# IPv6 ranges which embed IPv4 addresses, including non-public ones, and do not
+# necessarily count as non-global: IPv4-compatible, IPv4-translated, NAT64 and
+# 6to4
+EMBEDDING_NETWORKS = tuple(map(
+    ip_network,
+    ('::/96', '::ffff:0:0:0/96', '64:ff9b::/96', '2002::/16')
+))
+
+
 def is_public(address):
     ip = ip_address(address.partition('%')[0])
 
@@ -159,7 +171,7 @@ def is_public(address):
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
 
-    return ip.is_global
+    return ip.is_global and not any(ip in network for network in EMBEDDING_NETWORKS)
 
 
 def is_own(address):
@@ -225,10 +237,10 @@ def create_public_connection(address, *args, **kwargs):
     if not allow_private_hosts and not all(map(is_public, addresses)):
         raise ForbiddenUrl(403, 'Requests to non-public addresses are not allowed')
 
-    # A connection of this host to its own public address does not pass the
-    # firewall, so only allow the ports anyone else can reach, too
-    if not allow_private_hosts and port not in PUBLIC_PORTS and any(map(is_own, addresses)):
-        raise ForbiddenUrl(403, 'Requests to this port of the proxy host are not allowed')
+    is_feed_host = host.lower() in OWN_FEED_HOSTS and port in PUBLIC_PORTS
+
+    if not allow_private_hosts and not is_feed_host and any(map(is_own, addresses)):
+        raise ForbiddenUrl(403, 'Requests to the proxy host are not allowed')
 
     error = None
 
