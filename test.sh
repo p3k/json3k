@@ -36,6 +36,16 @@ test "$(
   $curl --data-urlencode "url=$base_url/" "$base_url/roxy" | jq '.headers["X-Roxy-Status"]'
 )" = 403 || exit 1
 
+test "$(
+  $curl --output /dev/null --write-out '%{http_code}' \
+    --data-urlencode "url=$test_url" --data-urlencode 'callback=alert(1)//' "$base_url/roxy"
+)" = 400 || exit 1
+
+test "$(
+  $curl --output /dev/null --write-out '%{http_code}' \
+    --data-urlencode 'group=unit-tests' --data-urlencode 'callback=alert(1)//' "$base_url/ferris"
+)" = 400 || exit 1
+
 # Test that cookies set by the proxied server do not end up at the client
 # (postman-echo.com returns the query parameters as response headers, and
 # also sets a couple of its own, which this test should strip just the same)

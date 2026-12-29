@@ -20,12 +20,21 @@ import re
 import traceback
 import zlib
 
+from codecs import lookup
 from datetime import datetime, timedelta, timezone
 from gzip import compress
 from http.client import HTTPConnection, HTTPSConnection
 from io import StringIO
 from ipaddress import ip_address
-from socket import SOCK_STREAM, create_connection, getaddrinfo
+from socket import (
+    AF_INET,
+    AF_INET6,
+    SOCK_DGRAM,
+    SOCK_STREAM,
+    create_connection,
+    getaddrinfo,
+    socket
+)
 from sys import exc_info
 from wsgiref.handlers import format_date_time
 
@@ -74,6 +83,24 @@ class ForbiddenUrl(Exception):
 MAX_CONTENT_LENGTH = 10 * 1024 * 1024
 
 
+# The only ports of its own host Roxy connects to
+PUBLIC_PORTS = (80, 443)
+
+
+# A JSONP callback ends up in a script served from this origin, so it must not
+# be anything but a (dotted) function name
+CALLBACK_PATTERN = re.compile(r'[A-Za-z_$][A-Za-z0-9_$.]{0,127}')
+
+
+def is_valid_callback(callback):
+    return not callback or CALLBACK_PATTERN.fullmatch(callback) is not None
+
+
+# Decoding these takes quadratic time, so a large document declaring one of them
+# would keep a worker busy for ages
+SLOW_CODECS = ('idna', 'punycode')
+
+
 # An XML document’s declared encoding, which must be within its very first
 # bytes if present at all
 XML_ENCODING_PATTERN = re.compile(rb'^\s*<\?xml[^>]*\bencoding=["\']([^"\']+)["\']')
@@ -105,7 +132,8 @@ def decode_content(content, content_type):
             continue
 
         try:
-            return content.decode(charset)
+            if lookup(charset).name not in SLOW_CODECS:
+                return content.decode(charset)
         except (LookupError, UnicodeDecodeError):
             pass
 
@@ -128,12 +156,30 @@ def is_public(address):
     return ip.is_global
 
 
+def is_own(address):
+    family = AF_INET6 if ':' in address else AF_INET
+
+    # Binding to an address only works if it belongs to this host
+    with socket(family, SOCK_DGRAM) as probe:
+        try:
+            probe.bind((address, 0))
+        except OSError:
+            return False
+
+    return True
+
+
 def create_public_connection(address, *args, **kwargs):
     host, port = address
     addresses = [info[4][0] for info in getaddrinfo(host, port, type=SOCK_STREAM)]
 
     if not allow_private_hosts and not all(map(is_public, addresses)):
         raise ForbiddenUrl(403, 'Requests to non-public addresses are not allowed')
+
+    # A connection of this host to its own public address does not pass the
+    # firewall, so only allow the ports anyone else can reach, too
+    if not allow_private_hosts and port not in PUBLIC_PORTS and any(map(is_own, addresses)):
+        raise ForbiddenUrl(403, 'Requests to this port of the proxy’s own host are not allowed')
 
     error = None
 
@@ -277,7 +323,7 @@ def roxy(request, make_response):
     url = request.args.get('url')
     callback = request.args.get('callback')
 
-    if not url:
+    if not url or not is_valid_callback(callback):
         return send_response(400, response_headers)
 
     content = None

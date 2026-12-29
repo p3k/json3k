@@ -22,6 +22,8 @@ from datetime import datetime, timedelta, timezone
 from gzip import compress
 from wsgiref.handlers import format_date_time
 
+from roxy import is_valid_callback
+
 # Requesting more days than entrecote actually retains would just look
 # like an (incorrectly) empty stretch of time, so this mirrors
 # entrecote's own retention window rather than using a separate number
@@ -41,6 +43,9 @@ def ferris(request, make_response):
 
     key = request.args.get('url')
     callback = request.args.get('callback')
+
+    if not is_valid_callback(callback):
+        return make_response('', 400)
 
     if key:
         metadata = request.args.get('metadata')
