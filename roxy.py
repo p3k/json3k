@@ -16,26 +16,28 @@
 # limitations under the License.
 
 import json
+import logging
 import re
-import traceback
 import zlib
 
 from codecs import lookup
 from datetime import datetime, timedelta, timezone
 from gzip import compress
+from http import HTTPStatus
 from http.client import HTTPConnection, HTTPSConnection
 from io import StringIO
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 from socket import (
     AF_INET,
     AF_INET6,
+    SHUT_RDWR,
     SOCK_DGRAM,
     SOCK_STREAM,
     create_connection,
     getaddrinfo,
     socket
 )
-from sys import exc_info
+from threading import Timer, local
 from wsgiref.handlers import format_date_time
 
 from urllib.error import HTTPError
@@ -46,7 +48,6 @@ from urllib.request import (
     HTTPRedirectHandler,
     HTTPSHandler,
     OpenerDirector,
-    ProxyHandler,
     Request,
     UnknownHandler
 )
@@ -83,7 +84,15 @@ class ForbiddenUrl(Exception):
 MAX_CONTENT_LENGTH = 10 * 1024 * 1024
 
 
-# The only ports of its own host Roxy connects to
+# The timeout of a connection only applies to each single read, so a server
+# sending its response bit by bit could keep a worker busy forever
+MAX_FETCH_TIME = 30
+
+
+# A connection of this host to its own public address passes neither the
+# firewall nor restrictions on local clients, so Roxy refuses it – except for
+# these feed hosts, and only on the ports anyone else can reach, too
+OWN_FEED_HOSTS = ('blog.p3k.org',)
 PUBLIC_PORTS = (80, 443)
 
 
@@ -146,6 +155,15 @@ def check_scheme(request):
         raise ForbiddenUrl(400, 'Only http and https URLs are supported')
 
 
+# IPv6 ranges which embed IPv4 addresses, including non-public ones, and do not
+# necessarily count as non-global: IPv4-compatible, IPv4-translated, NAT64 and
+# 6to4
+EMBEDDING_NETWORKS = tuple(map(
+    ip_network,
+    ('::/96', '::ffff:0:0:0/96', '64:ff9b::/96', '2002::/16')
+))
+
+
 def is_public(address):
     ip = ip_address(address.partition('%')[0])
 
@@ -153,7 +171,7 @@ def is_public(address):
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
 
-    return ip.is_global
+    return ip.is_global and not any(ip in network for network in EMBEDDING_NETWORKS)
 
 
 def is_own(address):
@@ -169,6 +187,49 @@ def is_own(address):
     return True
 
 
+# The deadline of the request handled by the current thread
+current = local()
+
+
+class Deadline:
+    """Cuts the connections of a request which takes too long"""
+
+    def __init__(self, seconds):
+        self.expired = False
+        self.sockets = []
+        self.timer = Timer(seconds, self.expire)
+        self.timer.daemon = True
+
+    def __enter__(self):
+        current.deadline = self
+        self.timer.start()
+        return self
+
+    def __exit__(self, *args):
+        self.timer.cancel()
+        self.timer.join()
+
+        for sock in self.sockets:
+            sock.close()
+
+    def watch(self, sock):
+        # A duplicate still refers to the connection after TLS has taken over
+        # the original socket
+        self.sockets.append(sock.dup())
+
+        if self.expired:
+            self.expire()
+
+    def expire(self):
+        self.expired = True
+
+        for sock in self.sockets:
+            try:
+                sock.shutdown(SHUT_RDWR)
+            except OSError:
+                pass
+
+
 def create_public_connection(address, *args, **kwargs):
     host, port = address
     addresses = [info[4][0] for info in getaddrinfo(host, port, type=SOCK_STREAM)]
@@ -176,10 +237,10 @@ def create_public_connection(address, *args, **kwargs):
     if not allow_private_hosts and not all(map(is_public, addresses)):
         raise ForbiddenUrl(403, 'Requests to non-public addresses are not allowed')
 
-    # A connection of this host to its own public address does not pass the
-    # firewall, so only allow the ports anyone else can reach, too
-    if not allow_private_hosts and port not in PUBLIC_PORTS and any(map(is_own, addresses)):
-        raise ForbiddenUrl(403, 'Requests to this port of the proxy host are not allowed')
+    is_feed_host = host.lower() in OWN_FEED_HOSTS and port in PUBLIC_PORTS
+
+    if not allow_private_hosts and not is_feed_host and any(map(is_own, addresses)):
+        raise ForbiddenUrl(403, 'Requests to the proxy host are not allowed')
 
     error = None
 
@@ -187,7 +248,9 @@ def create_public_connection(address, *args, **kwargs):
     # second time, so DNS rebinding cannot sneak in a different address
     for ip in addresses:
         try:
-            return create_connection((ip, port), *args, **kwargs)
+            connection = create_connection((ip, port), *args, **kwargs)
+            current.deadline.watch(connection)
+            return connection
         except OSError as exc:
             error = exc
 
@@ -227,12 +290,11 @@ class PublicRedirectHandler(HTTPRedirectHandler):
 
 
 # Unlike `urllib.request.urlopen` this opener has neither a file, FTP nor data
-# handler, and every connection – including those following a redirect – goes
+# handler, nor does it use a proxy set in the environment, and every connection – including those following a redirect – goes
 # through `create_public_connection`
 opener = OpenerDirector()
 
 for handler in (
-    ProxyHandler(),
     UnknownHandler(),
     PublicHTTPHandler(),
     PublicHTTPSHandler(),
@@ -243,54 +305,71 @@ for handler in (
     opener.add_handler(handler)
 
 
+def get_status_phrase(code):
+    try:
+        return HTTPStatus(code).phrase
+    except ValueError:
+        return 'Unknown Status'
+
+
 def get_url(url, request_headers):
     content = ''
     message = ''
     headers = {}
     status = 200
 
+    deadline = Deadline(MAX_FETCH_TIME)
+
     try:
-        request = Request(url, None, request_headers)
-        check_scheme(request)
-        response = opener.open(request, None, 3)
+        with deadline:
+            request = Request(url, None, request_headers)
+            check_scheme(request)
+            response = opener.open(request, None, 3)
 
-        headers.update(response.headers)
+            headers.update(response.headers)
 
-        url = headers['X-Roxy-Url'] = response.geturl()
-        status = headers['X-Roxy-Status'] = response.status
+            url = headers['X-Roxy-Url'] = response.geturl()
+            status = headers['X-Roxy-Status'] = response.status
 
-        etag = headers.get('ETag')
+            etag = headers.get('ETag')
 
-        if etag:
-            # Remove suffix like `-gzip` from etag to make it work
-            headers['ETag'] = re.sub('-[^"]+("?)$', '\\1', etag)
+            if etag:
+                # Remove suffix like `-gzip` from etag to make it work
+                headers['ETag'] = re.sub('-[^"]+("?)$', '\\1', etag)
 
-        raw_content = response.read(MAX_CONTENT_LENGTH + 1)
+            raw_content = response.read(MAX_CONTENT_LENGTH + 1)
 
-        if len(raw_content) > MAX_CONTENT_LENGTH:
-            raise ForbiddenUrl(502, 'Response too large to proxy')
+            # A cut connection looks like the end of the response
+            if deadline.expired:
+                raise ForbiddenUrl(504, 'Request took too long')
 
-        if response.headers.get('Content-Encoding') == 'gzip':
-            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            content = decompressor.decompress(raw_content, MAX_CONTENT_LENGTH)
-
-            if decompressor.unconsumed_tail:
+            if len(raw_content) > MAX_CONTENT_LENGTH:
                 raise ForbiddenUrl(502, 'Response too large to proxy')
-        else:
-            content = raw_content
+
+            if response.headers.get('Content-Encoding') == 'gzip':
+                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                content = decompressor.decompress(raw_content, MAX_CONTENT_LENGTH)
+
+                if decompressor.unconsumed_tail:
+                    raise ForbiddenUrl(502, 'Response too large to proxy')
+            else:
+                content = raw_content
 
     except HTTPError as error:
         status = headers['X-Roxy-Status'] = error.getcode()
-        message = headers['X-Roxy-Error'] = error.msg
+        message = headers['X-Roxy-Error'] = get_status_phrase(status)
 
     except ForbiddenUrl as error:
         status = headers['X-Roxy-Status'] = error.status
         message = headers['X-Roxy-Error'] = str(error)
 
-    except:
-        #traceback.print_exc()
-        status = headers['X-Roxy-Status'] = 500
-        message = headers['X-Roxy-Error'] = str(exc_info()[1])
+    except Exception as error:
+        # The exception could reveal internal details, so do not pass it on,
+        # only log it – escaped and cut off since it can quote the other server
+        logging.warning('Request for %.500r failed: %.500r', url, error)
+        status = headers['X-Roxy-Status'] = 504 if deadline.expired else 500
+        message = headers['X-Roxy-Error'] = \
+            'Request took too long' if deadline.expired else 'Request failed'
 
     else:
         content_type = headers.get('Content-Type')

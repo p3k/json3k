@@ -46,6 +46,11 @@ test "$(
     --data-urlencode 'group=unit-tests' --data-urlencode 'callback=alert(1)//' "$base_url/ferris"
 )" = 400 || exit 1
 
+# Failures are reported without details (.invalid is reserved by RFC 2606)
+test "$(
+  $curl --data-urlencode 'url=http://nonexistent.invalid/' "$base_url/roxy" | jq --raw-output '.headers["X-Roxy-Error"]'
+)" = 'Request failed' || exit 1
+
 # Test that cookies set by the proxied server do not end up at the client
 # (postman-echo.com returns the query parameters as response headers, and
 # also sets a couple of its own, which this test should strip just the same)
