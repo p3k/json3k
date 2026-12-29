@@ -91,8 +91,9 @@ MAX_FETCH_TIME = 30
 
 # A connection of this host to its own public address passes neither the
 # firewall nor restrictions on local clients, so Roxy refuses it – except for
-# these feed hosts, and only on the ports anyone else can reach, too
-OWN_FEED_HOSTS = ('blog.p3k.org',)
+# the feed hosts named by the web server (see the README), and only on the ports
+# anyone else can reach, too
+FEED_HOSTS_VARIABLE = 'ROXY_OWN_FEED_HOSTS'
 PUBLIC_PORTS = (80, 443)
 
 
@@ -230,6 +231,16 @@ class Deadline:
                 pass
 
 
+def is_feed_host(host, port, feed_hosts):
+    host = host.lower()
+
+    # A leading dot stands for the domain itself and all of its subdomains
+    return port in PUBLIC_PORTS and any(
+        host == name.lstrip('.') or (name.startswith('.') and host.endswith(name))
+        for name in feed_hosts
+    )
+
+
 def create_public_connection(address, *args, **kwargs):
     host, port = address
     addresses = [info[4][0] for info in getaddrinfo(host, port, type=SOCK_STREAM)]
@@ -237,9 +248,8 @@ def create_public_connection(address, *args, **kwargs):
     if not allow_private_hosts and not all(map(is_public, addresses)):
         raise ForbiddenUrl(403, 'Requests to non-public addresses are not allowed')
 
-    is_feed_host = host.lower() in OWN_FEED_HOSTS and port in PUBLIC_PORTS
-
-    if not allow_private_hosts and not is_feed_host and any(map(is_own, addresses)):
+    if (not allow_private_hosts and not is_feed_host(host, port, current.feed_hosts)
+            and any(map(is_own, addresses))):
         raise ForbiddenUrl(403, 'Requests to the proxy host are not allowed')
 
     error = None
@@ -312,13 +322,14 @@ def get_status_phrase(code):
         return 'Unknown Status'
 
 
-def get_url(url, request_headers):
+def get_url(url, request_headers, feed_hosts=()):
     content = ''
     message = ''
     headers = {}
     status = 200
 
     deadline = Deadline(MAX_FETCH_TIME)
+    current.feed_hosts = feed_hosts
 
     try:
         with deadline:
@@ -429,7 +440,8 @@ def roxy(request, make_response):
     set_header('Referer', request.referrer)
     set_header('User-Agent', str(request.user_agent))
 
-    data = get_url(url, headers)
+    feed_hosts = request.environ.get(FEED_HOSTS_VARIABLE, '').lower().split()
+    data = get_url(url, headers, feed_hosts)
     content = data.get('content')
 
     if content: resource['content'] = content
