@@ -175,7 +175,10 @@ def is_valid_group(group):
 
 
 def exists(group):
-    return is_valid_group(group) and Path(DB_DIRECTORY, group + '.json').is_file()
+    if not is_valid_group(group):
+        return False
+
+    return Path(DB_DIRECTORY, group + '.json').is_file()
 
 
 def get_db(group):
