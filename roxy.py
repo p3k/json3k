@@ -346,8 +346,10 @@ def get_url(url, request_headers):
             if len(raw_content) > MAX_CONTENT_LENGTH:
                 raise ForbiddenUrl(502, 'Response too large to proxy')
 
-            if response.headers.get('Content-Encoding') == 'gzip':
-                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            # Some servers send deflate although it was not asked for
+            if response.headers.get('Content-Encoding') in ('gzip', 'deflate'):
+                # Adding 32 detects whether there is a gzip or a zlib header
+                decompressor = zlib.decompressobj(32 + zlib.MAX_WBITS)
                 content = decompressor.decompress(raw_content, MAX_CONTENT_LENGTH)
 
                 if decompressor.unconsumed_tail:
@@ -415,7 +417,7 @@ def roxy(request, make_response):
         'status': 200
     }
 
-    headers = { 'Accept-Encoding': 'gzip, deflate' }
+    headers = { 'Accept-Encoding': 'gzip' }
 
     def set_header(header_name, value):
         if value:

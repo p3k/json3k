@@ -51,6 +51,11 @@ test "$(
   $curl --data-urlencode 'url=http://nonexistent.invalid/' "$base_url/roxy" | jq --raw-output '.headers["X-Roxy-Error"]'
 )" = 'Request failed' || exit 1
 
+# Test that deflate responses are unpacked, too
+test "$(
+  $curl --data-urlencode 'url=https://httpbingo.org/deflate' "$base_url/roxy" | jq '.content | fromjson | .deflated'
+)" = true || exit 1
+
 # Test that cookies set by the proxied server do not end up at the client
 # (postman-echo.com returns the query parameters as response headers, and
 # also sets a couple of its own, which this test should strip just the same)
