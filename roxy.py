@@ -346,8 +346,10 @@ def get_url(url, request_headers):
             if len(raw_content) > MAX_CONTENT_LENGTH:
                 raise ForbiddenUrl(502, 'Response too large to proxy')
 
-            if response.headers.get('Content-Encoding') == 'gzip':
-                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            content_encoding = response.headers.get('Content-Encoding', '').lower()
+            if content_encoding in ('gzip', 'deflate'):
+                wbits = 16 + zlib.MAX_WBITS if content_encoding == 'gzip' else zlib.MAX_WBITS
+                decompressor = zlib.decompressobj(wbits)
                 content = decompressor.decompress(raw_content, MAX_CONTENT_LENGTH)
 
                 if decompressor.unconsumed_tail:
