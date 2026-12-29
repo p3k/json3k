@@ -175,10 +175,8 @@ def is_valid_group(group):
 
 
 def exists(group):
-    if not is_valid_group(group):
-        return False
-
-    return Path(DB_DIRECTORY, group + '.json').is_file()
+    # Look for the file among the existing ones instead of building its path
+    return group + '.json' in (path.name for path in DB_DIRECTORY.glob('*.json'))
 
 
 def get_db(group):
@@ -249,7 +247,8 @@ if __name__ == '__main__':
     assert [key for key, _ in get('limits')] == ['second', 'third'], 'Expected the oldest entry to be gone'
 
     MAX_ENTRIES = 50000
-    MAX_GROUP_SIZE = Path(DB_DIRECTORY, 'limits.json').stat().st_size
+    # The length of the timestamps varies, so allow for a few bytes more
+    MAX_GROUP_SIZE = Path(DB_DIRECTORY, 'limits.json').stat().st_size + 20
     add('limits', 'fourth')
 
     assert [key for key, _ in get('limits')] == ['third', 'fourth'], 'Expected the oldest entry to be gone'
